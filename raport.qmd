@@ -1251,3 +1251,653 @@ W celu oceny stabilności wyników PCA przeprowadzono analizę wrażliwości pol
 Po wyłączeniu obserwacji skrajnych udział wariancji wyjaśnionej przez PC1 zmniejszył się z 61,24% do 61,05%, natomiast dla PC2 wzrósł z 19,48% do 20,22%. Łączna wariancja wyjaśniona przez dwie składowe zwiększyła się nieznacznie, z 80,72% do 81,27%. Porównanie ładunków wskazuje na zachowanie bardzo zbliżonej struktury obu składowych.
 
 Uzyskane wyniki sugerują, że wyodrębnione wymiary strategii tempa są względnie stabilne, a 1% najbardziej nietypowych obserwacji nie wpływa istotnie na ich interpretację. Wniosek ten dotyczy zastosowanego wariantu analizy wrażliwości i nie wyklucza wpływu innych sposobów doboru lub przekształcania danych.
+
+# Skalowanie wielowymiarowe (MDS)
+
+## Przygotowanie próby i macierzy odległości
+
+Ze względu na wysokie wymagania obliczeniowe skalowania wielowymiarowego, wynikające z konieczności wyznaczenia i przetwarzania macierzy odległości między wszystkimi parami obserwacji, analizę przeprowadzono na reprezentatywnej próbie zawodników. Ze zbioru obserwacji z określoną płcią wylosowano warstwową próbę liczącą 1000 biegaczy, przyjmując za warstwy płeć oraz siedem przedziałów czasu ukończenia maratonu (2–3 h, 3–3,5 h, 3,5–4 h, 4–4,5 h, 4,5–5 h, 5–6 h oraz 6+ h, w którym połączono kategorie 6–8 h i powyżej 8 h). W celu zapewnienia powtarzalności losowania zastosowano ustalone ziarno generatora liczb losowych.
+
+W analizie wykorzystano ten sam zestaw siedmiu zmiennych względnego tempa na odcinkach pięciokilometrowych (od 0–5 km do 30–35 km), co w analizie składowych głównych.
+
+```{python}
+#| label: mds-proba-warstwy
+#| echo: false
+
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from IPython.display import display
+
+# Przygotowanie warstw (płeć × przedział czasu ukończenia) spójnych z EDA
+pula_mds = data_clean[data_clean["gender"].isin(["M", "W"])].copy()
+pula_mds["czas_h"] = times_clean.loc[pula_mds.index, "time_full"] / 3600
+
+granice = [2, 3, 3.5, 4, 4.5, 5, 6, 8, float("inf")]
+etykiety = ["2–3", "3–3,5", "3,5–4", "4–4,5", "4,5–5", "5–6", "6–8", "8+"]
+
+pula_mds["przedzial_czasu"] = pd.cut(
+    pula_mds["czas_h"],
+    bins=granice,
+    labels=etykiety,
+    right=False
+)
+
+# Połączenie nielicznej kategorii 8+ z 6–8 na potrzeby stabilnej stratyfikacji
+pula_mds["przedzial_warstwa"] = (
+    pula_mds["przedzial_czasu"]
+    .astype(str)
+    .replace({"8+": "6+", "6–8": "6+"})
+)
+pula_mds["warstwa"] = (
+    pula_mds["gender"].map({"M": "Mężczyźni", "W": "Kobiety"})
+    + " (" + pula_mds["przedzial_warstwa"] + " h)"
+)
+
+# Losowanie warstwowe N = 1000 zawodników (random_state=42)
+N_PROBA = 1000
+indeksy_proby, _ = train_test_split(
+    pula_mds.index,
+    train_size=N_PROBA,
+    stratify=pula_mds["warstwa"],
+    random_state=42
+)
+
+indeksy_proby = indeksy_proby.sort_values()
+data_proba = pula_mds.loc[indeksy_proby].copy()
+X_proba = X.loc[indeksy_proby].copy()
+
+rep_warstwy = pd.DataFrame({
+    "Warstwa (płeć i czas)": pula_mds["warstwa"].value_counts().index,
+    "Populacja (%)": (pula_mds["warstwa"].value_counts(normalize=True) * 100).values,
+    "Próba MDS (%)": (
+        data_proba["warstwa"]
+        .value_counts(normalize=True)
+        .reindex(pula_mds["warstwa"].value_counts().index, fill_value=0) * 100
+    ).values,
+    "Liczebność w próbie": (
+        data_proba["warstwa"]
+        .value_counts()
+        .reindex(pula_mds["warstwa"].value_counts().index, fill_value=0)
+    ).values
+})
+
+display(
+    rep_warstwy.style.hide(axis="index")
+    .format({
+        "Populacja (%)": "{:.2f}",
+        "Próba MDS (%)": "{:.2f}",
+        "Liczebność w próbie": "{:d}"
+    })
+)
+```
+
+Porównanie rozkładu warstw potwierdza wysoką reprezentatywność wylosowanej próby – różnice w udziałach względem pełnego zbioru nie przekraczają 0,05 punktu procentowego (maksymalnie 6,70% wobec 6,65% dla mężczyzn z czasem 5–6 h). Próba wiernie zachowuje zarówno strukturę płci (77,6% mężczyzn i 22,4% kobiet), jak i udział nielicznych grup skrajnych (np. kobiet z czasem 2–3 h czy biegaczy powyżej 6 h), istotnych dla analizy nietypowych profili tempa.
+
+```{python}
+#| label: mds-proba-zmienne
+#| echo: false
+
+rep_zmienne = pd.DataFrame({
+    "Odcinek": X_proba.columns,
+    "Średnia – populacja": X.loc[pula_mds.index].mean().values,
+    "Średnia – próba": X_proba.mean().values,
+    "Odch. std. – populacja": X.loc[pula_mds.index].std().values,
+    "Odch. std. – próba": X_proba.std().values
+})
+
+display(
+    rep_zmienne.style.hide(axis="index")
+    .format({
+        "Średnia – populacja": "{:.2f}",
+        "Średnia – próba": "{:.2f}",
+        "Odch. std. – populacja": "{:.2f}",
+        "Odch. std. – próba": "{:.2f}"
+    })
+)
+```
+
+Zbliżone pozostają również parametry analizowanych zmiennych tempa, gdzie różnice średnich wynoszą maksymalnie 0,18 punktu procentowego, a odchylenia standardowe zachowują zbliżoną strukturę zmienności.
+
+```{python}
+#| label: mds-proba-pca-odleglosci
+#| echo: false
+
+from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA
+from scipy.spatial.distance import pdist, squareform
+
+# Standaryzacja na próbie, PCA na próbie oraz macierz odległości euklidesowych
+scaler_proba = StandardScaler()
+X_proba_scaled = scaler_proba.fit_transform(X_proba)
+
+pca_proba = PCA()
+scores_pca_proba = pca_proba.fit_transform(X_proba_scaled)
+
+wyniki_pca_proba = pd.DataFrame({
+    "Składowa": [f"PC{i}" for i in range(1, 8)],
+    "Wartość własna (λ)": pca_proba.explained_variance_,
+    "Wariancja (%)": pca_proba.explained_variance_ratio_ * 100,
+    "Skumulowana (%)": np.cumsum(pca_proba.explained_variance_ratio_ * 100)
+})
+
+display(
+    wyniki_pca_proba.style.hide(axis="index")
+    .format({
+        "Wartość własna (λ)": "{:.3f}",
+        "Wariancja (%)": "{:.2f}",
+        "Skumulowana (%)": "{:.2f}"
+    })
+)
+
+odleglosci_wektor = pdist(X_proba_scaled, metric="euclidean")
+D_euclid = squareform(odleglosci_wektor)
+
+print(
+    f"Wymiary macierzy odległości: {D_euclid.shape[0]}×{D_euclid.shape[1]} | "
+    f"Odległość euklidesowa: min = {odleglosci_wektor.min():.3f}, "
+    f"mediana = {np.median(odleglosci_wektor):.3f}, "
+    f"max = {odleglosci_wektor.max():.3f}"
+)
+```
+
+Wykonana na wystandaryzowanej próbie analiza PCA potwierdza stabilność struktury danych: dwie składowe główne ($\lambda > 1$) wyjaśniają łącznie 79,69% wariancji (59,09% dla PC1 oraz 20,60% dla PC2, wobec 80,72% w pełnym zbiorze). Wyznaczona na tych samych danych macierz odległości euklidesowych (1000 × 1000) przyjmuje wartości od 0,133 do 24,251 przy medianie równej 2,539, co wskazuje na skupienie większości zawodników wokół zbliżonych profili tempa przy obecności obserwacji skrajnych.
+
+## Klasyczne skalowanie wielowymiarowe (cMDS)
+
+Klasyczne skalowanie wielowymiarowe (*classical MDS*, cMDS) odwzorowuje macierz odległości w przestrzeni euklidesowej na podstawie rozkładu spektralnego. Macierz kwadratów odległości euklidesowych $D^{(2)} = [d_{ij}^2]$ poddaje się podwójnemu centrowaniu (odjęciu średnich wierszowych i kolumnowych oraz dodaniu średniej ogólnej):
+
+$$B = -\frac{1}{2} H D^{(2)} H, \quad \text{gdzie } H = I_n - \frac{1}{n}\mathbf{1}\mathbf{1}^T$$
+
+Uzyskana macierz $B$ odpowiada macierzy iloczynów skalarnych wycentrowanych obiektów. Współrzędne zawodników w przestrzeni dwuwymiarowej wyznacza się z rozkładu $B = V \Lambda V^T$ na podstawie dwóch największych dodatnich wartości własnych oraz odpowiadających im wektorów własnych ($Y = V_2 \Lambda_2^{1/2}$).
+
+```{python}
+#| label: mds-cmds-tabela
+#| echo: false
+
+import numpy as np
+import pandas as pd
+from IPython.display import display
+
+# 1. Podwójne centrowanie macierzy kwadratów odległości
+n = D_euclid.shape[0]
+D2 = D_euclid ** 2
+H = np.eye(n) - np.ones((n, n)) / n
+B = -0.5 * H @ D2 @ H
+
+# 2. Rozkład na wartości i wektory własne (sortowanie malejąco)
+eigvals, eigvecs = np.linalg.eigh(B)
+idx_sort = np.argsort(eigvals)[::-1]
+eigvals = eigvals[idx_sort]
+eigvecs = eigvecs[:, idx_sort]
+
+# Zachowanie dodatnich wartości własnych
+dodatnie = eigvals > 1e-10
+eigvals_pos = eigvals[dodatnie]
+eigvecs_pos = eigvecs[:, dodatnie]
+
+udzial_cmds = (eigvals_pos / np.sum(eigvals_pos)) * 100
+skumulowane_cmds = np.cumsum(udzial_cmds)
+
+tabela_cmds = pd.DataFrame({
+    "Wymiar": [f"Wymiar {i}" for i in range(1, len(eigvals_pos) + 1)],
+    "Wartość własna cMDS (λ)": eigvals_pos,
+    "Zachowana informacja (%)": udzial_cmds,
+    "Skumulowana informacja (%)": skumulowane_cmds,
+    "Wariancja PCA na próbie (%)": pca_proba.explained_variance_ratio_ * 100
+})
+
+display(
+    tabela_cmds.style.hide(axis="index")
+    .format({
+        "Wartość własna cMDS (λ)": "{:.2f}",
+        "Zachowana informacja (%)": "{:.2f}",
+        "Skumulowana (%)": "{:.2f}",
+        "Skumulowana informacja (%)": "{:.2f}",
+        "Wariancja PCA na próbie (%)": "{:.2f}"
+    })
+)
+
+# 3. Współrzędne w 2D i porównanie z PCA na tej samej próbie
+coords_cmds = eigvecs_pos[:, :2] * np.sqrt(eigvals_pos[:2])
+
+for i in range(2):
+    if np.dot(coords_cmds[:, i], scores_pca_proba[:, i]) < 0:
+        coords_cmds[:, i] *= -1
+
+max_roznica = np.max(np.abs(coords_cmds - scores_pca_proba[:, :2]))
+print(
+    f"Liczba dodatnich wartości własnych: {len(eigvals_pos)} | "
+    f"Liczba ujemnych wartości własnych: {int(np.sum(eigvals < -1e-10))} | "
+    f"Maks. różnica współrzędnych cMDS vs PCA: {max_roznica:.2e}"
+)
+```
+
+Rozkład podwójnie wycentrowanej macierzy $B$ wykazał obecność siedmiu dodatnich wartości własnych (odpowiadających liczbie analizowanych zmiennych) oraz brak wartości ujemnych, co potwierdza pełną zanurzalność badanych odległości w przestrzeni euklidesowej. Największe wartości własne uzyskano dla pierwszego ($\lambda_1 = 4136{,}33$) oraz drugiego wymiaru ($\lambda_2 = 1441{,}96$), po czym następuje wyraźny spadek wartości dla kolejnych wymiarów ($\lambda_3 = 418{,}75$).
+
+Dwa pierwsze wymiary zachowują łącznie 79,69% informacji o zróżnicowaniu odległości między zawodnikami (59,09% dla pierwszego wymiaru oraz 20,60% dla drugiego), co uzasadnia przyjęcie reprezentacji dwuwymiarowej. Uzyskane udziały zachowanej informacji są identyczne z udziałem wariancji wyjaśnionej przez PC1 i PC2 w analizie PCA na tej samej próbie, potwierdzając równoważność obu metod przy zastosowaniu odległości euklidesowej.
+
+```{python}
+#| label: mds-cmds-wykres
+#| echo: false
+#| fig-width: 11
+#| fig-height: 4.5
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+wyniki_cmds = pd.DataFrame(
+    coords_cmds,
+    columns=["Dim1", "Dim2"],
+    index=data_proba.index
+)
+wyniki_cmds["Strategia"] = data_proba["strategia"]
+wyniki_cmds["Płeć"] = data_proba["gender"].map({"M": "Mężczyźni", "W": "Kobiety"})
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+
+sns.scatterplot(
+    data=wyniki_cmds,
+    x="Dim1",
+    y="Dim2",
+    hue="Strategia",
+    hue_order=["Positive split", "Negative split", "Równe połowy"],
+    alpha=0.55,
+    s=18,
+    linewidth=0,
+    ax=axes[0]
+)
+axes[0].set_title("cMDS – rozmieszczenie według strategii")
+axes[0].legend(
+    title="",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.17),
+    ncol=2,
+    fontsize=8
+)
+
+sns.scatterplot(
+    data=wyniki_cmds,
+    x="Dim1",
+    y="Dim2",
+    hue="Płeć",
+    hue_order=["Kobiety", "Mężczyźni"],
+    alpha=0.50,
+    s=18,
+    linewidth=0,
+    ax=axes[1]
+)
+axes[1].set_title("cMDS – rozmieszczenie według płci")
+axes[1].legend(
+    title="",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.17),
+    ncol=2,
+    fontsize=8
+)
+
+for ax in axes:
+    ax.set_xlabel(f"Wymiar 1 ({udzial_cmds[0]:.2f}% informacji)")
+    ax.set_ylabel(f"Wymiar 2 ({udzial_cmds[1]:.2f}% informacji)")
+    ax.axhline(0, color="gray", linewidth=0.7, alpha=0.5)
+    ax.axvline(0, color="gray", linewidth=0.7, alpha=0.5)
+
+plt.tight_layout()
+plt.show()
+```
+
+Uzyskany układ punktów w przestrzeni cMDS wykazuje wyraźną asymetrię: większość obserwacji skupia się w zwartym rdzeniu w okolicach początku układu współrzędnych (co odpowiada umiarkowanym zmianom tempa), natomiast po stronie ujemnych wartości pierwszego wymiaru widoczne jest silne rozproszenie z kilkoma obserwacjami odstającymi (zawodnicy doświadczający gwałtownego spowolnienia w drugiej połowie dystansu). Podział według strategii biegu potwierdza interpretację pierwszego wymiaru – biegacze stosujący *positive split* dominują w części centralnej i lewej, podczas gdy osoby uzyskujące *negative split* tworzą wyraźnie wyodrębnione skupisko po prawej stronie wykresu (dla wartości Wymiaru 1 powyżej 1).
+
+W przypadku podziału według płci rozkłady kobiet i mężczyzn niemal całkowicie się nakładają, co wskazuje, że zróżnicowanie indywidualnych strategii tempa jest znacznie większe niż różnice między płciami w przestrzeni dwuwymiarowej. Porównanie powyższych wykresów z wynikami PCA dla tej samej próby potwierdza pełną równoważność geometryczną obu metod przy zastosowaniu odległości euklidesowej – konfiguracja punktów jest identyczna z dokładnością do odbicia osi.
+
+## Niemetryczne skalowanie wielowymiarowe (NMDS)
+
+W przeciwieństwie do klasycznego MDS, które dąży do liniowego odwzorowania samych wartości odległości, niemetryczne skalowanie wielowymiarowe (*non-metric MDS*, NMDS) zachowuje jedynie uporządkowanie rangowe (monotoniczną zależność) między oryginalnymi odległościami $d_{ij}$ a odległościami na mapie $d^*_{ij}$. Dopasowanie realizowane jest iteracyjnie z wykorzystaniem regresji izotonicznej, minimalizującej funkcję stresu Kruskala (Stress-1):
+
+$$\text{Stress-1} = \sqrt{\frac{\sum_{i<j} (d^*_{ij} - \hat{d}_{ij})^2}{\sum_{i<j} (d^*_{ij})^2}}$$
+
+gdzie $\hat{d}_{ij}$ oznaczają wartości dopasowane monotonicznie do oryginalnych odległości. Obliczenia przeprowadzono dla ośmiu niezależnych inicjalizacji losowych.
+
+```{python}
+#| label: mds-nmds-stabilnosc
+#| echo: false
+#| cache: true
+
+import numpy as np
+import pandas as pd
+from sklearn.manifold import MDS
+from sklearn.isotonic import IsotonicRegression
+from scipy.spatial.distance import pdist
+from scipy.spatial import procrustes
+from scipy.linalg import orthogonal_procrustes
+from IPython.display import display
+
+ziarna = [42, 101, 202, 303, 404, 505, 606, 707]
+wyniki_inicjalizacji = []
+konfiguracje_nmds = []
+
+for nr, seed in enumerate(ziarna, start=1):
+    nmds = MDS(
+        n_components=2,
+        metric=False,
+        dissimilarity="precomputed",
+        n_init=1,
+        max_iter=400,
+        eps=1e-6,
+        random_state=seed
+    )
+    coords = nmds.fit_transform(D_euclid)
+    d_mapa = pdist(coords, metric="euclidean")
+
+    # Regresja izotoniczna i miara Stress-1 Kruskala
+    iso = IsotonicRegression(out_of_bounds="clip")
+    d_hat = iso.fit_transform(odleglosci_wektor, d_mapa)
+    stress_1 = np.sqrt(np.sum((d_mapa - d_hat) ** 2) / np.sum(d_mapa ** 2))
+
+    konfiguracje_nmds.append(coords)
+    wyniki_inicjalizacji.append({
+        "Inicjalizacja": f"Przebieg {nr}",
+        "Stress-1": stress_1
+    })
+
+tabela_nmds = pd.DataFrame(wyniki_inicjalizacji)
+najlepszy_idx = int(tabela_nmds["Stress-1"].idxmin())
+coords_nmds_raw = konfiguracje_nmds[najlepszy_idx]
+
+# Ocena stabilności konfiguracji względem najlepszego przebiegu (analiza Procrustesa)
+dysparytet = []
+korelacja_proc = []
+for coords in konfiguracje_nmds:
+    _, _, m2 = procrustes(coords_nmds_raw, coords)
+    dysparytet.append(m2)
+    korelacja_proc.append(np.sqrt(max(0.0, 1.0 - m2)))
+
+tabela_nmds["Dysparytet Procrustesa (m²)"] = dysparytet
+tabela_nmds["Korelacja Procrustesa (r)"] = korelacja_proc
+
+display(
+    tabela_nmds.style.hide(axis="index")
+    .format({
+        "Stress-1": "{:.4f}",
+        "Dysparytet Procrustesa (m²)": "{:.4f}",
+        "Korelacja Procrustesa (r)": "{:.4f}"
+    })
+)
+
+# Ortogonalne dopasowanie orientacji najlepszej konfiguracji do cMDS (bez zmiany odległości)
+coords_nmds_cent = coords_nmds_raw - coords_nmds_raw.mean(axis=0)
+R_orth, _ = orthogonal_procrustes(coords_nmds_cent, coords_cmds)
+coords_nmds = coords_nmds_cent @ R_orth
+stress_nmds_best = tabela_nmds.loc[najlepszy_idx, "Stress-1"]
+```
+
+Najniższą wartość funkcji stresu Kruskala uzyskano w piątym przebiegu ($\text{Stress-1} = 0{,}0869$), co zgodnie z klasyfikacją Kruskala (wartość poniżej progu $0{,}10$) wskazuje na zadowalające odwzorowanie uporządkowania odległości w przestrzeni dwuwymiarowej. Porównanie ośmiu inicjalizacji pokazuje pewne zróżnicowanie rozwiązań (Stress-1 od $0{,}0869$ do $0{,}1059$, korelacja Procrustesa względem najlepszej konfiguracji w przedziale $0{,}8228\text{–}0{,}9489$), co potwierdza wrażliwość optymalizacji na minima lokalne i uzasadnia wielokrotne uruchamianie algorytmu. Mimo tych różnic ogólna struktura rozmieszczenia zawodników pozostaje stabilna.
+
+```{python}
+#| label: mds-nmds-shepard
+#| echo: false
+#| fig-width: 7.5
+#| fig-height: 4.5
+
+import matplotlib.pyplot as plt
+
+d_mapa_best = pdist(coords_nmds, metric="euclidean")
+iso_best = IsotonicRegression(out_of_bounds="clip")
+d_hat_best = iso_best.fit_transform(odleglosci_wektor, d_mapa_best)
+
+# Podpróba 20 000 par punktów dla przejrzystości wykresu punktowego
+rng = np.random.default_rng(42)
+idx_shepard = rng.choice(len(odleglosci_wektor), size=min(20000, len(odleglosci_wektor)), replace=False)
+
+# Posortowana krzywa regresji izotonicznej dla wszystkich par
+order_shepard = np.argsort(odleglosci_wektor)
+
+fig, ax = plt.subplots(figsize=(7.5, 4.5))
+ax.scatter(
+    odleglosci_wektor[idx_shepard],
+    d_mapa_best[idx_shepard],
+    alpha=0.08,
+    s=6,
+    color="#477ca8",
+    linewidth=0,
+    label="Pary zawodników"
+)
+ax.plot(
+    odleglosci_wektor[order_shepard][::50],
+    d_hat_best[order_shepard][::50],
+    color="#d95f02",
+    linewidth=2,
+    label="Regresja izotoniczna (dysparytety)"
+)
+
+ax.set_xlabel("Oryginalna odległość euklidesowa (7D)")
+ax.set_ylabel("Odległość w przestrzeni NMDS (2D)")
+ax.set_title(f"Diagram Sheparda dla NMDS (Stress-1 = {stress_nmds_best:.4f})")
+ax.legend(loc="upper left")
+ax.grid(alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+Diagram Sheparda potwierdza dobrą jakość odwzorowania – punkty odpowiadające parom zawodników skupiają się blisko krzywej regresji izotonicznej przy niewielkim rozrzucie. Zależność między oryginalnymi odległościami w przestrzeni siedmiowymiarowej a odległościami na mapie NMDS ma niemal liniowy charakter w przeważającym zakresie zmienności, z jedynie lekkim zakrzywieniem dla największych odległości powyżej 14,5 (obejmujących pary z udziałem obserwacji skrajnych).
+
+```{python}
+#| label: mds-nmds-wykres
+#| echo: false
+#| fig-width: 11
+#| fig-height: 4.5
+
+import seaborn as sns
+
+wyniki_nmds = pd.DataFrame(
+    coords_nmds,
+    columns=["NMDS1", "NMDS2"],
+    index=data_proba.index
+)
+wyniki_nmds["Strategia"] = data_proba["strategia"]
+wyniki_nmds["Płeć"] = data_proba["gender"].map({"M": "Mężczyźni", "W": "Kobiety"})
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+
+sns.scatterplot(
+    data=wyniki_nmds,
+    x="NMDS1",
+    y="NMDS2",
+    hue="Strategia",
+    hue_order=["Positive split", "Negative split", "Równe połowy"],
+    alpha=0.55,
+    s=18,
+    linewidth=0,
+    ax=axes[0]
+)
+axes[0].set_title("NMDS – rozmieszczenie według strategii")
+axes[0].legend(
+    title="",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.17),
+    ncol=2,
+    fontsize=8
+)
+
+sns.scatterplot(
+    data=wyniki_nmds,
+    x="NMDS1",
+    y="NMDS2",
+    hue="Płeć",
+    hue_order=["Kobiety", "Mężczyźni"],
+    alpha=0.50,
+    s=18,
+    linewidth=0,
+    ax=axes[1]
+)
+axes[1].set_title("NMDS – rozmieszczenie według płci")
+axes[1].legend(
+    title="",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.17),
+    ncol=2,
+    fontsize=8
+)
+
+for ax in axes:
+    ax.set_xlabel("Wymiar 1 (NMDS1)")
+    ax.set_ylabel("Wymiar 2 (NMDS2)")
+    ax.axhline(0, color="gray", linewidth=0.7, alpha=0.5)
+    ax.axvline(0, color="gray", linewidth=0.7, alpha=0.5)
+
+plt.tight_layout()
+plt.show()
+```
+
+Uzyskany w przestrzeni NMDS układ punktów zachowuje ogólną strukturę obserwowaną w PCA oraz cMDS, ale charakteryzuje się bardziej zwartym skupieniem obserwacji wokół środka układu współrzędnych. Wynika to z rangowego charakteru metody, który ogranicza wpływ skrajnych profili tempa i zmniejsza rozciągnięcie ogonów rozkładu w porównaniu z metodami metrycznymi.
+
+Podobnie jak w analizie cMDS, pierwszy wymiar wyraźnie oddziela zawodników realizujących *negative split* (po prawej stronie wykresu, dla dodatnich wartości NMDS1) od biegaczy stosujących *positive split*, natomiast rozkłady kobiet i mężczyzn niemal całkowicie się pokrywają. Zastosowanie skalowania niemetrycznego nie ujawnia zatem nowych skupień ani odmiennych zależności między strategiami biegu, potwierdzając strukturę danych zidentyfikowaną w metodach metrycznych.
+
+# Porównanie PCA, cMDS i NMDS
+
+## Porównanie wizualne i ilościowe odwzorowania przestrzeni
+
+W celu bezpośredniego porównania analizowanych metod zestawiono konfiguracje uzyskane dla dokładnie tych samych 1000 zawodników z wylosowanej próby warstwowej.
+
+```{python}
+#| label: porownanie-wykresy
+#| echo: false
+#| fig-width: 9.5
+#| fig-height: 3.8
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+konfiguracje_porownanie = [
+    ("PCA (79,69% wariancji)", scores_pca_proba[:, :2], "PC1", "PC2"),
+    ("cMDS (79,69% informacji)", coords_cmds, "Wymiar 1", "Wymiar 2"),
+    (f"NMDS (Stress-1 = {stress_nmds_best:.4f})", coords_nmds, "NMDS1", "NMDS2")
+]
+
+kolejnosc_strategii = ["Positive split", "Negative split", "Równe połowy"]
+paleta = sns.color_palette("deep", n_colors=3)
+
+fig, axes = plt.subplots(1, 3, figsize=(9.5, 3.8))
+
+for ax, (tytul, wsp, xlab, ylab) in zip(axes, konfiguracje_porownanie):
+    df_tmp = pd.DataFrame({
+        "x": wsp[:, 0],
+        "y": wsp[:, 1],
+        "Strategia": data_proba["strategia"].values
+    })
+    sns.scatterplot(
+        data=df_tmp,
+        x="x",
+        y="y",
+        hue="Strategia",
+        hue_order=kolejnosc_strategii,
+        palette=paleta,
+        alpha=0.55,
+        s=14,
+        linewidth=0,
+        legend=(ax is axes[0]),
+        ax=ax
+    )
+    ax.set_title(tytul, fontsize=10)
+    ax.set_xlabel(xlab, fontsize=9)
+    ax.set_ylabel(ylab, fontsize=9)
+    ax.axhline(0, color="gray", linewidth=0.6, alpha=0.5)
+    ax.axvline(0, color="gray", linewidth=0.6, alpha=0.5)
+
+handles, labels = axes[0].get_legend_handles_labels()
+axes[0].get_legend().remove()
+
+fig.legend(
+    handles,
+    labels,
+    loc="lower center",
+    bbox_to_anchor=(0.5, -0.02),
+    ncol=3,
+    frameon=True,
+    fontsize=8.5
+)
+
+plt.tight_layout(rect=[0, 0.07, 1, 1])
+plt.show()
+```
+
+Zestawienie map dla tej samej próby zawodników potwierdza identyczny układ punktów w analizie PCA oraz klasycznym skalowaniu wielowymiarowym (cMDS). Konfiguracja NMDS zachowuje ten sam kierunek podziału strategii biegu (negative split po prawej stronie, positive split po lewej), lecz dzięki rangowemu charakterowi metody silniej skupia obserwacje wokół środka układu i ogranicza wpływ przypadków skrajnych.
+
+```{python}
+#| label: porownanie-metryki
+#| echo: false
+
+from scipy.spatial.distance import pdist
+from scipy.spatial import procrustes
+from scipy.stats import pearsonr, spearmanr
+from sklearn.isotonic import IsotonicRegression
+from IPython.display import display
+
+def oblicz_metryki_odwzorowania(wsp_2d, wsp_ref):
+    d_2d = pdist(wsp_2d, metric="euclidean")
+    r_pearson, _ = pearsonr(odleglosci_wektor, d_2d)
+    rho_spearman, _ = spearmanr(odleglosci_wektor, d_2d)
+
+    iso = IsotonicRegression(out_of_bounds="clip")
+    d_hat = iso.fit_transform(odleglosci_wektor, d_2d)
+    stress_1 = np.sqrt(np.sum((d_2d - d_hat) ** 2) / np.sum(d_2d ** 2))
+
+    _, _, m2 = procrustes(wsp_ref, wsp_2d)
+    r_proc = np.sqrt(max(0.0, 1.0 - m2))
+    return r_pearson, rho_spearman, stress_1, m2, r_proc
+
+wsp_pca_2d = scores_pca_proba[:, :2]
+metryki_pca = oblicz_metryki_odwzorowania(wsp_pca_2d, wsp_pca_2d)
+metryki_cmds = oblicz_metryki_odwzorowania(coords_cmds, wsp_pca_2d)
+metryki_nmds = oblicz_metryki_odwzorowania(coords_nmds, wsp_pca_2d)
+
+tabela_porownanie = pd.DataFrame({
+    "Miara jakości odwzorowania": [
+        "Zachowana wariancja / informacja w 2D (%)",
+        "Korelacja Pearsona odległości (r)",
+        "Korelacja Spearmana odległości (ρ)",
+        "Funkcja stresu Kruskala (Stress-1)",
+        "Dysparytet Procrustesa względem PCA (m²)",
+        "Korelacja Procrustesa względem PCA (r)"
+    ],
+    "PCA (próba)": [
+        f"{pca_proba.explained_variance_ratio_[:2].sum() * 100:.2f}%",
+        f"{metryki_pca[0]:.4f}",
+        f"{metryki_pca[1]:.4f}",
+        f"{metryki_pca[2]:.4f}",
+        f"{metryki_pca[3]:.4f}",
+        f"{metryki_pca[4]:.4f}"
+    ],
+    "cMDS": [
+        f"{skumulowane_cmds[1]:.2f}%",
+        f"{metryki_cmds[0]:.4f}",
+        f"{metryki_cmds[1]:.4f}",
+        f"{metryki_cmds[2]:.4f}",
+        f"{metryki_cmds[3]:.4f}",
+        f"{metryki_cmds[4]:.4f}"
+    ],
+    "NMDS": [
+        "—",
+        f"{metryki_nmds[0]:.4f}",
+        f"{metryki_nmds[1]:.4f}",
+        f"{metryki_nmds[2]:.4f}",
+        f"{metryki_nmds[3]:.4f}",
+        f"{metryki_nmds[4]:.4f}"
+    ]
+})
+
+display(tabela_porownanie.style.hide(axis="index"))
+```
+
+Zestawienie metryk odsłania wyraźny dualizm analizowanych podejść. Z jednej strony PCA i cMDS okazują się geometrycznie tożsame ($m^2 = 0{,}0000$; $r_{\text{Procrustes}} = 1{,}0000$), ponieważ przy odległości euklidesowej na danych wystandaryzowanych podwójnie wycentrowana macierz odległości ($B = X_{\text{std}} X_{\text{std}}^T$) generuje dokładnie tę samą podprzestrzeń co macierz korelacji. Z drugiej strony NMDS, rezygnując ze sztywnej liniowości na rzecz relacji rangowych, znacznie wierniej odwzorowuje strukturę odległości w dwóch wymiarach ($\text{Stress-1} = 0{,}0869$ wobec $0{,}1377$; $\rho = 0{,}9801$), nie tracąc przy tym głównego układu punktów znanego z PCA ($r_{\text{Procrustes}} = 0{,}9551$). Warto przy tym pamiętać, że udział wyjaśnionej wariancji (79,69%) oraz funkcja stresu definiują odmienne kryteria dopasowania i nie stanowią wielkości dopełniających się do całości informacji.
+
+# Podsumowanie
+
+Analiza 632 183 wyników Berlin Marathon (1999–2019), oparta na względnych tempach na odcinkach pięciokilometrowych (uniezależniających profil biegu od czasu końcowego), wykazała zdecydowaną dominację strategii *positive split* (87,6% biegaczy – wyraźne spowolnienie po 30. kilometrze). Strategię *negative split* zrealizowało 12,3% uczestników – częściej kobiety (13,95% wobec 11,86% mężczyzn) oraz szybsi biegacze o najbardziej równomiernym tempie – natomiast równe połowy stanowiły zaledwie 0,1%.
+
+Analiza składowych głównych (PCA) zredukowała siedem wystandaryzowanych zmiennych tempa do dwóch wymiarów wyjaśniających łącznie 80,72% wariancji (79,69% w próbie warstwowej $N = 1000$). Składowa PC1 (61,24%) opisuje kontrast między tempem na początku i pod koniec dystansu (rozdzielając *positive* i *negative split*), natomiast PC2 (19,48%) odzwierciedla tempo w środkowej części trasy (20–25 km). Badanie wrażliwości potwierdziło stabilność tej struktury po usunięciu obserwacji odstających, a rozkłady obu płci niemal całkowicie się pokryły.
+
+Na reprezentatywnej próbie 1000 zawodników potwierdzono pełną równoważność geometryczną PCA i cMDS ($m^2 = 0{,}0000$; $r_{\text{Procrustes}} = 1{,}0000$), podczas gdy NMDS wierniej odwzorowało odległości ($\text{Stress-1} = 0{,}0869$ wobec $0{,}1377$; $\rho = 0{,}9801$) i ograniczyło wpływ profili skrajnych ($r_{\text{Procrustes}} = 0{,}9551$). W praktyce PCA pozostaje narzędziem pierwszego wyboru przy dużych zbiorach danych dzięki niskiej złożoności obliczeniowej, jednoznaczności rozwiązania i bezpośredniej interpretowalności przez ładunki (kosztem założenia liniowości), natomiast NMDS stanowi cenne uzupełnienie pozwalające uchwycić relacje rangowe i stłumić obserwacje skrajne mimo kwadratowej złożoności ($O(N^2)$) oraz ryzyka minimów lokalnych.
